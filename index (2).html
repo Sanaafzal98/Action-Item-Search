@@ -2,6 +2,7 @@
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;700&display=swap" rel="stylesheet">
 <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <style>
 body{margin:0;background:#eef2f2;color:#102a2e;font:15px 'IBM Plex Sans',system-ui,sans-serif}
 header{background:#0f3d44;color:#fff;padding:22px 4vw}h1{margin:0;font-size:28px}header p{margin:4px 0 0;color:#b9d3d5}
@@ -14,6 +15,11 @@ th,td{padding:9px 12px;border-bottom:1px solid #dde6e6;text-align:right;font-var
 th{position:sticky;top:0;background:#dbe8e9}th:first-child,td:first-child{text-align:left}
 tfoot td{font-weight:700;border-top:2px solid #0f3d44}
 .m{display:inline-block;height:8px;background:#e09b1a;margin-right:8px}#msg{font-weight:500}
+.cards,.charts{display:grid;gap:14px;margin-bottom:14px}.cards{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+.charts{grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr))}
+.card,.box{background:#fff;border-radius:10px;padding:14px}.card{border-left:5px solid #e09b1a}.card b{display:block;font-size:28px}
+.box h2{font-size:16px;margin:0 0 8px}.cv{position:relative;height:340px}
+[hidden]{display:none}
 </style></head><body>
 <header><h1>Pending With</h1><p>Upload an action list to count items by person. Files stay in your browser.</p></header>
 <main>
@@ -23,12 +29,15 @@ tfoot td{font-weight:700;border-top:2px solid #0f3d44}
 <div class="bar" id="status"></div>
 <div class="bar"><label><input type="checkbox" id="od" checked> Overdue only</label><label>As of <input type="date" id="asof"></label>
 <label>Count against <select id="who"><option value="auto">Person for that stage</option><option value="a">Approval person</option><option value="c">Completion person</option><option value="r">Review person</option></select></label>
-<input id="q" placeholder="Search name"><button id="dl">Download Excel</button></div>
+<select id="plant"><option value="">All plants</option></select><input id="q" placeholder="Search name"><button id="dl">Download Excel</button></div>
+<div class="cards" id="kpi"></div>
+<div class="charts"><div class="box"><h2>Top 10 people</h2><div class="cv"><canvas id="g1"></canvas></div></div>
+<div class="box"><h2>Share by status</h2><div class="cv"><canvas id="g2"></canvas></div></div></div>
 <div class="wrap"><table id="t"></table></div></div>
 </main>
 <script>
+if(!window.XLSX||!window.pdfjsLib)document.getElementById('msg').textContent='Libraries did not load. Check your internet and open this file in Chrome or Edge.';
 //PARSER
-const DATE=/^\d{1,2}\/\d{1,2}\/\d{4}$/;
 async function readPdf(data,lib){
   const doc=await lib.getDocument({data,isEvalSupported:false}).promise,rows=[];
   for(let n=1;n<=doc.numPages;n++){
@@ -79,8 +88,12 @@ function readSheet(buf){
   }
   throw Error('No "Status" column found in this file.');
 }
-$('file').onchange=async e=>{
-  const f=e.target.files[0];if(!f)return;$('msg').textContent='Reading '+f.name+'…';$('app').hidden=true;
+const zone=document.querySelector('.drop');
+zone.ondragover=e=>e.preventDefault();
+zone.ondrop=e=>{e.preventDefault();load(e.dataTransfer.files[0])};
+$('file').onchange=e=>load(e.target.files[0]);
+async function load(f){
+  if(!f)return;$('msg').textContent='Reading '+f.name+'…';$('app').hidden=true;
   try{
     const buf=await f.arrayBuffer();
     if(/pdf$/i.test(f.name)){pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';data=await readPdf(buf,pdfjsLib)}
@@ -92,6 +105,8 @@ $('file').onchange=async e=>{
     for(const k in s){const l=document.createElement('label');l.className='chip';
       const c=document.createElement('input');c.type='checkbox';c.value=k;c.checked=/^(Completion|Review|Approval)/i.test(k);
       l.append(c,` ${k} (${s[k]})`);$('status').append(l)}
+    const pl=new Set();data.forEach(r=>[r.a,r.c,r.r].forEach(n=>{const m=String(n||'').match(/-\s*([A-Z]+ Plant)\s*$/);if(m)pl.add(m[1])}));
+    $('plant').length=1;[...pl].sort().forEach(x=>$('plant').add(new Option(x)));
     $('msg').textContent=`${data.length} actions read from ${f.name}`;$('app').hidden=false;draw();
   }catch(err){$('msg').textContent='Could not read the file. '+err.message}
 };
@@ -105,7 +120,7 @@ function draw(){
     const p=m[name]||(m[name]={total:0});p[r.status]=(p[r.status]||0)+1;p.total++;
   }
   const q=$('q').value.toLowerCase();
-  const list=Object.entries(m).filter(([n])=>n.toLowerCase().includes(q)).sort((a,b)=>b[1].total-a[1].total);
+  const list=Object.entries(m).filter(([n])=>n.toLowerCase().includes(q)&&n.includes($('plant').value)).sort((a,b)=>b[1].total-a[1].total);
   const max=Math.max(1,...list.map(x=>x[1].total));
   out=[['Pending With',...sel,'Total'],...list.map(([n,p])=>[n,...sel.map(s=>p[s]||0),p.total])];
   out.push(['Grand Total',...sel.concat('total').map(s=>list.reduce((t,[,p])=>t+(p[s]||0),0))]);
@@ -115,6 +130,22 @@ function draw(){
     row.forEach((v,j)=>{const c=tr.appendChild(document.createElement(part?'td':'th'));
       if(part===1&&j===row.length-1){const b=document.createElement('span');b.className='m';b.style.width=v/max*90+'px';c.append(b)}
       c.append(String(v))})});
+  graphs(sel,list);
+}
+const COL=['#0f3d44','#e09b1a','#c8473a','#4f8f94','#7a6a9b','#8a9a5b','#999'];
+const charts={};
+function chart(id,cfg){charts[id]?.destroy();charts[id]=new Chart($(id),cfg)}
+function graphs(sel,list){
+  const sum=s=>list.reduce((t,[,p])=>t+(p[s]||0),0);
+  $('kpi').innerHTML='';
+  [['Total',sum('total')],['People',list.length],...sel.map(s=>[s,sum(s)])].forEach(([k,v])=>{
+    const c=document.createElement('div'),b=document.createElement('b');c.className='card';b.textContent=v;c.append(b,k);$('kpi').append(c)});
+  if(!window.Chart)return;
+  const top=list.slice(0,10),base={responsive:true,maintainAspectRatio:false};
+  chart('g1',{type:'bar',data:{labels:top.map(([n])=>n.replace(/\s*-\s*\w+ Plant$/,'')),
+    datasets:sel.map((s,i)=>({label:s,data:top.map(([,p])=>p[s]||0),backgroundColor:COL[i%7]}))},
+    options:{...base,indexAxis:'y',scales:{x:{stacked:true},y:{stacked:true}}}});
+  chart('g2',{type:'doughnut',data:{labels:sel,datasets:[{data:sel.map(sum),backgroundColor:COL}]},options:base});
 }
 const d=new Date();$('asof').value=new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
 $('app').oninput=draw;
