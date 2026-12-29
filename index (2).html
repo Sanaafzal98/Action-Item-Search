@@ -1,0 +1,122 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pending With – Action Tracker</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<style>
+body{margin:0;background:#eef2f2;color:#102a2e;font:15px 'IBM Plex Sans',system-ui,sans-serif}
+header{background:#0f3d44;color:#fff;padding:22px 4vw}h1{margin:0;font-size:28px}header p{margin:4px 0 0;color:#b9d3d5}
+main{padding:20px 4vw}.bar{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:14px}
+.drop{display:block;border:2px dashed #5b8d92;background:#fff;padding:24px;text-align:center;cursor:pointer;margin-bottom:14px}
+input,select,button{font:inherit;padding:6px 9px}button{background:#0f3d44;color:#fff;border:0;cursor:pointer}
+.chip{background:#fff;padding:6px 10px;border:1px solid #c5d5d6}
+.wrap{overflow:auto;background:#fff;max-height:70vh}table{width:100%;border-collapse:collapse}
+th,td{padding:9px 12px;border-bottom:1px solid #dde6e6;text-align:right;font-variant-numeric:tabular-nums}
+th{position:sticky;top:0;background:#dbe8e9}th:first-child,td:first-child{text-align:left}
+tfoot td{font-weight:700;border-top:2px solid #0f3d44}
+.m{display:inline-block;height:8px;background:#e09b1a;margin-right:8px}#msg{font-weight:500}
+</style></head><body>
+<header><h1>Pending With</h1><p>Upload an action list to count items by person. Files stay in your browser.</p></header>
+<main>
+<label class="drop">Choose an Excel, CSV or PDF action list<br><input type="file" id="file" accept=".xlsx,.xls,.csv,.pdf"></label>
+<p id="msg" role="status"></p>
+<div id="app" hidden>
+<div class="bar" id="status"></div>
+<div class="bar"><label><input type="checkbox" id="od" checked> Overdue only</label><label>As of <input type="date" id="asof"></label>
+<label>Count against <select id="who"><option value="auto">Person for that stage</option><option value="a">Approval person</option><option value="c">Completion person</option><option value="r">Review person</option></select></label>
+<input id="q" placeholder="Search name"><button id="dl">Download Excel</button></div>
+<div class="wrap"><table id="t"></table></div></div>
+</main>
+<script>
+//PARSER
+const DATE=/^\d{1,2}\/\d{1,2}\/\d{4}$/;
+async function readPdf(data,lib){
+  const doc=await lib.getDocument({data,isEvalSupported:false}).promise,rows=[];
+  for(let n=1;n<=doc.numPages;n++){
+    const items=(await(await doc.getPage(n)).getTextContent()).items.filter(i=>i.str.trim());
+    const lines=[];
+    items.sort((a,b)=>b.transform[5]-a.transform[5]);
+    for(const i of items){const y=i.transform[5];let l=lines[lines.length-1];
+      if(!l||Math.abs(l.y-y)>2)lines.push(l={y,c:[]});l.c.push({x:i.transform[4],w:i.width,s:i.str})}
+    for(const l of lines){
+      l.c.sort((a,b)=>a.x-b.x);const cells=[];
+      for(const c of l.c){const p=cells[cells.length-1];
+        if(p&&c.x-(p.x+p.w)<1.5){p.s+=c.s;p.w=c.x+c.w-p.x}else cells.push({...c})}
+      const text=cells.map(c=>c.s).join(' ');
+      const id=text.match(/AC-(?:[A-Z]+-)*\d{8}-\d+/);if(!id)continue;
+      const d=text.match(/\d{1,2}\/\d{1,2}\/\d{4}/g);
+      const st=text.match(/Closed|Completion|Review|Approval|Dropped|Reject\w*|Draft/);
+      if(!d||d.length<2||!st)continue;
+      let seen=0;const names=[];
+      for(const c of cells){
+        const m=c.s.match(/\d{1,2}\/\d{1,2}\/\d{4}/g);
+        if(!m){if(seen>=2)names.push(c);continue}
+        seen+=m.length;
+        const end=c.s.lastIndexOf(m[m.length-1])+m[m.length-1].length,rest=c.s.slice(end).trim();
+        if(seen>=2&&rest)names.push({x:c.x+c.w*(end+1)/c.s.length,s:rest});
+      }
+      rows.push({status:st[0],due:new Date(d[1]),names});
+    }
+  }
+  // find the 3 name columns from the most common left positions
+  const f={};rows.forEach(r=>r.names.forEach(c=>{const k=Math.round(c.x);f[k]=(f[k]||0)+1}));
+  const cols=[];Object.keys(f).sort((a,b)=>f[b]-f[a]).forEach(k=>{if(cols.length<3&&cols.every(x=>Math.abs(x-k)>20))cols.push(+k)});
+  cols.sort((a,b)=>a-b);
+  return rows.map(r=>{const o={status:r.status,due:r.due,a:'',c:'',r:''};
+    r.names.forEach(c=>{let j=0;cols.forEach((x,i)=>{if(Math.abs(c.x-x)<Math.abs(c.x-cols[j]))j=i});o['acr'[j]]=c.s.trim()});return o});
+}
+//END
+const $=id=>document.getElementById(id);let data=[],out=[];
+const norm=s=>/^approval/i.test(s)?'Approval for Closure':String(s||'').trim();
+function readSheet(buf){
+  const wb=XLSX.read(buf,{cellDates:true});
+  for(const n of wb.SheetNames){
+    const a=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:''});
+    const h=a.findIndex(r=>r.some(v=>/^status$/i.test(String(v).trim())));if(h<0)continue;
+    const col=re=>a[h].findIndex(v=>re.test(String(v)));
+    const i={status:col(/^\s*status\s*$/i),due:col(/due\s*date/i),a:col(/approval/i),c:col(/completion/i),r:col(/review/i)};
+    if(Object.values(i).some(v=>v<0))throw Error('Columns needed: Status, Due Date, and the three "Responsible for…" columns.');
+    return a.slice(h+1).filter(r=>r[i.status]).map(r=>({status:r[i.status],due:new Date(r[i.due]||NaN),a:r[i.a],c:r[i.c],r:r[i.r]}));
+  }
+  throw Error('No "Status" column found in this file.');
+}
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;$('msg').textContent='Reading '+f.name+'…';$('app').hidden=true;
+  try{
+    const buf=await f.arrayBuffer();
+    if(/pdf$/i.test(f.name)){pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';data=await readPdf(buf,pdfjsLib)}
+    else data=readSheet(buf);
+    data.forEach(r=>r.status=norm(r.status));
+    if(!data.length)throw Error('No action rows found.');
+    const s={};data.forEach(r=>s[r.status]=(s[r.status]||0)+1);
+    $('status').innerHTML='';
+    for(const k in s){const l=document.createElement('label');l.className='chip';
+      const c=document.createElement('input');c.type='checkbox';c.value=k;c.checked=/^(Completion|Review|Approval)/i.test(k);
+      l.append(c,` ${k} (${s[k]})`);$('status').append(l)}
+    $('msg').textContent=`${data.length} actions read from ${f.name}`;$('app').hidden=false;draw();
+  }catch(err){$('msg').textContent='Could not read the file. '+err.message}
+};
+function draw(){
+  const sel=[...document.querySelectorAll('#status input:checked')].map(c=>c.value);
+  const asof=new Date($('asof').value+'T00:00'),m={};
+  for(const r of data){
+    if(!sel.includes(r.status)||($('od').checked&&!(r.due<asof)))continue;
+    let w=$('who').value;if(w==='auto')w=/^completion/i.test(r.status)?'c':/^review/i.test(r.status)?'r':'a';
+    const name=String(r[w]||'').trim()||'(no name)';
+    const p=m[name]||(m[name]={total:0});p[r.status]=(p[r.status]||0)+1;p.total++;
+  }
+  const q=$('q').value.toLowerCase();
+  const list=Object.entries(m).filter(([n])=>n.toLowerCase().includes(q)).sort((a,b)=>b[1].total-a[1].total);
+  const max=Math.max(1,...list.map(x=>x[1].total));
+  out=[['Pending With',...sel,'Total'],...list.map(([n,p])=>[n,...sel.map(s=>p[s]||0),p.total])];
+  out.push(['Grand Total',...sel.concat('total').map(s=>list.reduce((t,[,p])=>t+(p[s]||0),0))]);
+  const t=$('t');t.innerHTML='';
+  const parts=[t.createTHead(),t.createTBody(),t.createTFoot()];
+  out.forEach((row,i)=>{const part=i===0?0:i===out.length-1?2:1,tr=parts[part].insertRow();
+    row.forEach((v,j)=>{const c=tr.appendChild(document.createElement(part?'td':'th'));
+      if(part===1&&j===row.length-1){const b=document.createElement('span');b.className='m';b.style.width=v/max*90+'px';c.append(b)}
+      c.append(String(v))})});
+}
+const d=new Date();$('asof').value=new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+$('app').oninput=draw;
+$('dl').onclick=()=>{const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(out),'Pending With');XLSX.writeFile(wb,'pending-with.xlsx')};
+</script></body></html>
